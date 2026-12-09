@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import socket
 import ssl
+import struct
 
 from . import __version__
 from . import _core as core
@@ -35,6 +36,70 @@ def negotiate(host: str, port: int, protocols: int, timeout: float, keep: bool =
     finally:
         if not keep:
             s.close()
+
+
+ENC_LEVELS = {0: "None", 1: "Low", 2: "Client Compatible", 3: "High", 4: "FIPS"}
+ENC_METHODS = {0: "none", 1: "40-bit", 2: "128-bit", 8: "56-bit", 0x10: "FIPS"}
+
+
+def _ber_len(n: int) -> bytes:
+    return bytes([n]) if n < 0x80 else bytes([0x81, n]) if n < 0x100 else bytes([0x82, n >> 8, n & 0xFF])
+
+
+def _per_len(n: int) -> bytes:
+    return bytes([n]) if n < 0x80 else bytes([0x80 | (n >> 8), n & 0xFF])
+
+
+def mcs_connect_initial() -> bytes:
+    """MCS Connect-Initial with a GCC Conference Create Request carrying CS_CORE, CS_SECURITY (all methods) and an
+    empty CS_NET (MS-RDPBCGR 2.2.1.3). The server answers with its SC_SECURITY settings."""
+    core_blk = (struct.pack("<IHHHHII", 0x00080004, 1024, 768, 0xCA01, 0xAA03, 0x409, 2600) + "PROBE".encode("utf-16-le").ljust(32, b"\0")
+                + struct.pack("<III", 4, 0, 12) + b"\0" * 64
+                + struct.pack("<HHIHHH", 0xCA01, 1, 0, 0x18, 0x07, 1) + b"\0" * 64 + struct.pack("<BBI", 0, 0, 0))
+    blocks = (struct.pack("<HH", 0xC001, 4 + len(core_blk)) + core_blk
+              + struct.pack("<HHII", 0xC002, 12, 0x1B, 0) + struct.pack("<HHI", 0xC003, 8, 0))
+    ccr = b"\x00\x08\x00\x10\x00\x01\xc0\x00Duca" + _per_len(len(blocks)) + blocks
+    gcc = b"\x00\x05\x00\x14\x7c\x00\x01" + _per_len(len(ccr)) + ccr
+    target = bytes.fromhex("3019020122020102020100020101020100020101" "0202ffff" "020102")
+    minimum = bytes.fromhex("3019020101020101020101020101020100020101" "02020420" "020102")
+    maximum = bytes.fromhex("301c0202ffff0202fc170202ffff0201010201000201010202ffff020102")
+    body = b"\x04\x01\x01\x04\x01\x01\x01\x01\xff" + target + minimum + maximum + b"\x04" + _ber_len(len(gcc)) + gcc
+    mcs = b"\x7f\x65" + _ber_len(len(body)) + body
+    x224 = b"\x02\xf0\x80" + mcs
+    return struct.pack(">BBH", 3, 0, 4 + len(x224)) + x224
+
+
+def parse_sc_security(data: bytes) -> dict | None:
+    """Finds the SC_SECURITY block (type 0x0C02) in an MCS Connect-Response."""
+    i = 0
+    while True:
+        i = data.find(b"\x02\x0c", i)
+        if i < 0 or i + 12 > len(data):
+            return None
+        ln, method, level = struct.unpack_from("<HII", data, i + 2)
+        if ln >= 12 and level in ENC_LEVELS and method in ENC_METHODS:
+            return {"method": method, "level": level}
+        i += 2
+
+
+def standard_security(host: str, port: int, timeout: float) -> dict | None:
+    """Encryption method / level of Standard RDP Security (only meaningful when the server accepts it)."""
+    neg, s = negotiate(host, port, PROTO_RDP, timeout, keep=True)
+    if not s:
+        return None
+    try:
+        s.sendall(mcs_connect_initial())
+        data = b""
+        while len(data) < 4 or len(data) < struct.unpack(">H", data[2:4])[0]:
+            ch = s.recv(4096)
+            if not ch:
+                break
+            data += ch
+        return parse_sc_security(data)
+    except (OSError, struct.error):
+        return None
+    finally:
+        s.close()
 
 
 def _ctx(maximum=None) -> ssl.SSLContext:
@@ -90,7 +155,10 @@ def audit(host: str, args):
     row = {"host": host, "port": port, "nla": "required" if nla_required else ("offered" if nla else "not supported"),
            "standard_rdp": "accepted" if std_ok else "refused (%s)" % FAILURES.get((std or {}).get("failure"), "?"),
            "tls_without_nla": "accepted" if tls_no_nla else "refused", "tls": "", "old_tls": "", "cert": "", "os": "", "build": "",
-           "host_name": "", "domain": ""}
+           "host_name": "", "domain": "", "encryption": ""}
+    sec = standard_security(host, port, t) if std_ok and not args.no_mcs else None
+    if sec:
+        row["encryption"] = "%s (%s)" % (ENC_LEVELS[sec["level"]], ENC_METHODS[sec["method"]])
     tls_proto = PROTO_SSL if tls_no_nla else (best.get("selected") or PROTO_SSL)
     info = tls_info(host, port, tls_proto, t) if (nla or tls_no_nla) else None
     if info:
@@ -132,6 +200,26 @@ def audit(host: str, args):
              "Standard RDP Security uses RC4 and no server authentication: a man in the middle can impersonate the server and "
              "read the session, including typed credentials.", {"selected": 0},
              "Set the security layer to SSL/TLS (SecurityLayer = 2) and require NLA.")
+    if sec and (sec["level"] in (0, 1, 2) or sec["method"] in (0, 1, 8)):
+        lvl, meth = ENC_LEVELS[sec["level"]], ENC_METHODS[sec["method"]]
+        find("rdp-weak-encryption", "Standard RDP Security with encryption level %s (%s)" % (lvl, meth),
+             "high" if sec["level"] == 0 or sec["method"] == 0 else "medium",
+             "The server's MCS Connect-Response selects encryption level %s with %s keys. %s" % (lvl, meth, {
+                 0: "Sessions are not encrypted at all: keystrokes, screen and credentials cross the network in clear text.",
+                 1: "Level Low encrypts only client-to-server traffic: everything the server sends — the screen — is readable.",
+                 2: "Client Compatible accepts the weakest key length the client offers, down to 40 / 56-bit RC4."}.get(
+                     sec["level"], "40 / 56-bit RC4 keys can be broken offline from a capture.")),
+             {"level": lvl, "method": meth}, "Set 'Set client connection encryption level' to High, and better: the security "
+             "layer to SSL/TLS with NLA, which retires Standard RDP Security altogether.")
+    cert = info["cert"] if info else {}
+    if cert.get("key") == "RSA" and 0 < cert.get("bits", 0) < 2048:
+        find("rdp-cert-weak-key", "RDP certificate uses a %d-bit RSA key" % cert["bits"], "low",
+             "The RDP TLS certificate has a %d-bit RSA key; 2048 bits is the minimum (NIST, CA/B Forum)." % cert["bits"],
+             {"cert": cert}, "Issue a certificate with a 2048-bit or larger key (Remote Desktop Authentication template).")
+    if cert.get("signature", "").lower().startswith(("sha1", "md5", "md2", "ecdsa-with-sha1", "dsa-with-sha1")):
+        find("rdp-cert-weak-signature", "RDP certificate signed with %s" % cert["signature"], "low",
+             "The RDP certificate's signature uses %s, which is broken for collision resistance." % cert["signature"],
+             {"cert": cert}, "Reissue the certificate with SHA-256 or better.")
     if row["old_tls"]:
         find("rdp-old-tls", "RDP accepts %s" % row["old_tls"], "low",
              "Deprecated TLS versions are accepted on the RDP listener.", {"versions": row["old_tls"]},
@@ -171,7 +259,7 @@ async def run(args) -> int:
 
 
 COLUMNS = [("host", "HOST"), ("nla", "NLA"), ("standard_rdp", "STANDARD RDP"), ("tls_without_nla", "TLS W/O NLA"), ("tls", "TLS"),
-           ("old_tls", "OLD TLS"), ("os", "OS"), ("host_name", "NAME"), ("cert", "CERTIFICATE")]
+           ("old_tls", "OLD TLS"), ("encryption", "STD ENCRYPTION"), ("os", "OS"), ("host_name", "NAME"), ("cert", "CERTIFICATE")]
 
 
 def parser():
@@ -182,6 +270,7 @@ def parser():
     g.add_argument("--port", type=int, default=3389, help="RDP port (default %(default)s)")
     g.add_argument("--no-smb", action="store_true", help="do not use SMB (445) to read the OS build when NLA is off")
     g.add_argument("--report-self-signed", action="store_true", help="add an info finding for self-signed certificates")
+    g.add_argument("--no-mcs", action="store_true", help="do not read the Standard RDP Security encryption level (MCS Connect-Initial)")
     p.set_defaults(timeout=5.0, concurrency=32)
     return p
 
