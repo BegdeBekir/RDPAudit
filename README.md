@@ -4,6 +4,10 @@
 
 **Audit Remote Desktop listeners: is Network Level Authentication required, is Standard RDP Security (RC4, no server authentication) still accepted, which TLS versions and certificate, which Windows build — and which BlueKeep-era hosts expose RDP without NLA.**
 
+![RDPAudit — a real run](docs/demo.svg)
+
+<sub>A real run, recorded for this README — where it ran is in the window title and under [Tested against](#tested-against).</sub>
+
 When Standard RDP Security is accepted, an MCS Connect-Initial (the first message of a real client, no credentials) reads
 the server's encryption method and level from its Connect-Response; the session stops there.
 

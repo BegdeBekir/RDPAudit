@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1019" height="240" viewBox="0 0 1019 240" role="img" aria-label="rdpaudit — network lab (Samba AD + services)">
+<rect width="1019" height="240" rx="10" fill="#0d1117"/>
+<rect width="1019" height="30" rx="10" fill="#161b22"/><rect y="20" width="1019" height="10" fill="#161b22"/>
+<circle cx="18" cy="15" r="6" fill="#ff5f57"/><circle cx="38" cy="15" r="6" fill="#febc2e"/><circle cx="58" cy="15" r="6" fill="#28c840"/>
+<text x="509" y="19" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12">rdpaudit — network lab (Samba AD + services)</text>
+<g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" xml:space="preserve" style="white-space:pre">
+<text x="20" y="62"><tspan fill="#3fb950" font-weight="bold">$ </tspan><tspan fill="#e6edf3">rdpaudit --from scan.json</tspan></text>
+<text x="20" y="89"><tspan fill="#79c0ff" font-weight="bold">HOST        NLA            STANDARD RDP  TLS W/O NLA  TLS      OLD TLS  STD ENCRYPTION  OS  NAME  CERTIFICATE</tspan></text>
+<text x="20" y="107"><tspan fill="#484f58">----------  -------------  ------------  -----------  -------  -------  --------------  --  ----  --------------------------</tspan></text>
+<text x="20" y="125"><tspan fill="#c9d1d9">10.77.0.51  not supported  accepted      accepted     TLSv1.3           High (128-bit)            CN=localhost (self-signed)</tspan></text>
+<text x="20" y="161"><tspan fill="#79c0ff" font-weight="bold">SEVERITY  TARGET           FINDING</tspan></text>
+<text x="20" y="179"><tspan fill="#484f58">--------  ---------------  -------------------------------------------------</tspan></text>
+<text x="20" y="197"><tspan fill="#f5d547" font-weight="bold">MEDIUM</tspan><tspan fill="#c9d1d9">    10.77.0.51:3389  RDP does not require Network Level Authentication</tspan></text>
+<text x="20" y="215"><tspan fill="#f5d547" font-weight="bold">MEDIUM</tspan><tspan fill="#c9d1d9">    10.77.0.51:3389  Standard RDP Security accepted</tspan></text>
+</g>
+</svg>
